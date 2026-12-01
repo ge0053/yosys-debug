@@ -1,44 +1,87 @@
-
-module debug_read_mux #(
-    parameter WIDTH = 1
+module debug_sink #(
+    parameter WIDTH = 32,
+    parameter BUS_WIDTH= 32
 )(
     input  wire [WIDTH-1:0] debug_bits,
+    input wire clk
+    ,output wire state
 
-    input  wire [11:0] address,
-    input  wire [3:0]  size,
-
-    output reg  [63:0] read_data
 );
+    reg [WIDTH-1:0] capture_reg = 0; //capture the state of the signal
 
-    reg [6:0] read_width;
-    reg [63:0] read_mask;
+    wire capture;
+    wire shift;
+    wire update;
+    wire drck;
+    wire tdi;
+    wire sel;
 
-    always @* begin
-        case (size)
-            4'd0: read_width = 1;
-            4'd1: read_width = 4;
-            4'd2: read_width = 8;
-            4'd3: read_width = 16;
-            4'd4: read_width = 32;
-            4'd5: read_width = 64;
-            default: read_width = 0;
-        endcase
+    reg [BUS_WIDTH-1:0] shift_reg   = 0;
+    reg [BUS_WIDTH-1:0] address_reg   = 0;
 
-        if (read_width == 0)
-            read_mask = 64'b0;
-        else if (read_width == 64)
-            read_mask = 64'hFFFFFFFFFFFFFFFF;
-        else
-            read_mask = (64'h1 << read_width) - 1;
+    wire tdo;
 
-        read_data =
-            ({{(4096){1'b0}}} |
-             64'b0);
-
-        if (address < WIDTH && read_width != 0)
-            read_data =
-                (64'(debug_bits >> address)) & read_mask;
+    BSCANE2 #(
+    //see https://github.com/MatthieuMichon/bscan-waves
+    /*
+     * the general transitions are:
+     * capture -> shift
+     * shift -> update
+     * update -> capture
+     *
+     * = Capture
+     * Capture the state of the signal/FPGA and store it in the shift register
+     *
+     * = Shift
+     * the phase where we shift in data from TDI and shift out data to TDO.
+     *
+     * = Updata
+     * Update the internal state based on what is in the shift register.
+     * */
+        .JTAG_CHAIN(1)
+    ) bscan_i (
+        .CAPTURE(capture),
+        .DRCK(drck),
+        .RESET(),
+        .RUNTEST(),
+        .SEL(sel),
+        .SHIFT(shift),
+        .TCK(),
+        .TDI(tdi),
+        .TMS(),
+        .UPDATE(update),
+        .TDO(tdo)
+    );
+always @(posedge clk) begin
+  if (capture) begin
+    capture_reg<= debug_bits;
+  end
+  end
+    // capture the next address
+always @(posedge update) begin
+  if (sel)
+   address_reg <= shift_reg;
+end
+// code to send it
+    always @(posedge drck) begin
+        //update the state
+        if (capture) begin
+            //shift_reg <= capture_reg[address_reg+BUS_WIDTH-1:address_reg];
+            //shift_reg <= debug_bits[address_reg+BUS_WIDTH-1:address_reg];
+            shift_reg <= debug_bits[address_reg*8+BUS_WIDTH-1:address_reg*8];
+            //shift_reg <= debug_bits[BUS_WIDTH-1:0];
+            //shift_reg <= capture_reg[BUS_WIDTH-1:0];
+            //shift_reg <= 16'h1234;
+        end else if (sel && shift) begin
+            //shift_reg <= {1'b1, shift_reg[BUS_WIDTH-1:1]};
+            shift_reg <= {tdi, shift_reg[BUS_WIDTH-1:1]};
+        end
     end
+
+    assign tdo = shift_reg[0];
+    //assign tdo = 1'b1;
+    assign state = sel;
+
 
 endmodule
 
